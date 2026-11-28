@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BAJA Live Telemetry</title>
+<script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<style>
+:root{
+  --bg:#0b1017;--panel:#121b26;--panel2:#172332;--line:#263548;
+  --text:#edf4fb;--muted:#8ea1b6;--accent:#ff9f1c;--green:#42d392;
+  --red:#ff626d;--blue:#5ab2ff;
+}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(circle at 80% 0%,#17283a 0,#0b1017 42%);
+  color:var(--text);font-family:Inter,Segoe UI,Arial,sans-serif}
+.wrap{max-width:1450px;margin:auto;padding:24px}
+header{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:22px}
+h1{font-size:clamp(24px,4vw,34px);margin:0;letter-spacing:.5px}
+.sub{color:var(--muted);margin-top:6px;font-size:13px}
+.status{display:flex;align-items:center;gap:9px;border:1px solid var(--line);
+  background:var(--panel);padding:10px 14px;border-radius:30px;font-size:13px}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--red);box-shadow:0 0 12px currentColor}
+.status.online .dot{background:var(--green)}
+.status.online{color:var(--green)}
+.status.offline{color:var(--red)}
+.grid{display:grid;grid-template-columns:repeat(12,1fr);gap:15px}
+.panel{background:linear-gradient(145deg,var(--panel),#101822);border:1px solid var(--line);
+  border-radius:17px;padding:18px;min-width:0;box-shadow:0 12px 35px #0002}
+.panel h2{font-size:14px;text-transform:uppercase;letter-spacing:1.1px;color:#b7c7d8;margin:0 0 16px}
+.metrics{grid-column:span 12;display:grid;grid-template-columns:repeat(6,1fr);gap:12px}
+.metric{background:var(--panel2);border:1px solid var(--line);padding:15px;border-radius:13px}
+.metric .label{font-size:11px;color:var(--muted);letter-spacing:.8px}
+.metric .value{font-size:clamp(23px,3vw,32px);font-weight:700;margin-top:8px;font-variant-numeric:tabular-nums}
+.metric .unit{font-size:12px;color:var(--muted);font-weight:500}
+.metric.acc .value{color:var(--accent)}.metric.angle .value{color:var(--blue)}
+.vehicle{grid-column:span 7}.orientation{grid-column:span 5}
+.chart{grid-column:span 6}.info{grid-column:span 12;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.vehicle svg{width:100%;height:auto;display:block;max-height:310px}
+.vehicle-note{font-size:12px;color:var(--muted);margin-top:8px}
+.orient-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.orient{background:var(--panel2);padding:13px;border-radius:12px;text-align:center}
+.orient strong{display:block;font-size:25px;margin-top:6px;font-variant-numeric:tabular-nums}
+.orient span{font-size:11px;color:var(--muted);letter-spacing:.7px}
+.chart canvas{width:100%!important;height:250px!important}
+.meta{font-size:12px;color:var(--muted)}
+.meta strong{color:var(--text);font-weight:600}
+@media(max-width:900px){.vehicle,.orientation,.chart{grid-column:span 12}.metrics{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:520px){.wrap{padding:14px}.metrics{grid-template-columns:repeat(2,1fr)}header{align-items:flex-start;flex-direction:column}.panel{padding:14px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>BAJA <span style="color:var(--accent)">LIVE TELEMETRY</span></h1>
+      <div class="sub">ESP32 · MPU6050 · EMQX Cloud</div>
+    </div>
+    <div id="status" class="status offline"><span class="dot"></span><span id="statusText">Connecting to broker…</span></div>
+  </header>
+
+  <section class="grid">
+    <div class="metrics">
+      <div class="metric acc"><div class="label">LONGITUDINAL · AX</div><div class="value" id="ax">--<span class="unit"> m/s²</span></div></div>
+      <div class="metric acc"><div class="label">LATERAL · AY</div><div class="value" id="ay">--<span class="unit"> m/s²</span></div></div>
+      <div class="metric acc"><div class="label">VERTICAL · AZ</div><div class="value" id="az">--<span class="unit"> m/s²</span></div></div>
+      <div class="metric angle"><div class="label">ROLL</div><div class="value" id="roll">--<span class="unit"> °</span></div></div>
+      <div class="metric angle"><div class="label">PITCH</div><div class="value" id="pitch">--<span class="unit"> °</span></div></div>
+      <div class="metric angle"><div class="label">YAW</div><div class="value" id="yaw">--<span class="unit"> °</span></div></div>
+    </div>
+
+    <div class="panel vehicle">
+      <h2>Vehicle overview</h2>
+      <!-- Simple original inline SVG illustration of an off-road BAJA buggy -->
+      <svg viewBox="0 0 760 300" role="img" aria-label="Illustration of an off-road BAJA buggy">
+        <defs>
+          <linearGradient id="body" x1="0" x2="1"><stop stop-color="#ffb13b"/><stop offset="1" stop-color="#e87513"/></linearGradient>
+          <linearGradient id="metal" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#d8e2eb"/><stop offset="1" stop-color="#607488"/></linearGradient>
+        </defs>
+        <ellipse cx="380" cy="252" rx="290" ry="18" fill="#05090e" opacity=".7"/>
+        <!-- roll cage -->
+        <g fill="none" stroke="#9fb1c3" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M245 215 L280 75 L420 62 L510 215"/>
+          <path d="M280 75 L355 215 M420 62 L430 215 M280 75 L420 62"/>
+          <path d="M305 110 L475 105 M270 145 L490 145"/>
+        </g>
+        <!-- chassis and suspension -->
+        <path d="M135 211 L230 194 L520 194 L625 216 L600 235 L175 235Z" fill="#536779" stroke="#a9bac8" stroke-width="5"/>
+        <g stroke="#91a5b8" stroke-width="7" fill="none">
+          <path d="M205 205 L160 245 M235 202 L275 245 M540 204 L500 245 M570 208 L615 245"/>
+          <path d="M190 210 L270 220 M530 215 L600 222"/>
+        </g>
+        <!-- body panels -->
+        <path d="M270 157 L460 151 L520 202 L245 202Z" fill="url(#body)" stroke="#ffd18b" stroke-width="3"/>
+        <path d="M285 157 L340 117 L438 116 L475 157Z" fill="#243646" stroke="#ffb13b" stroke-width="4"/>
+        <path d="M350 119 L420 119 L450 153 L340 153Z" fill="#8fc7df" opacity=".45"/>
+        <path d="M245 202 L520 202 L548 222 L225 222Z" fill="#d76c13"/>
+        <!-- wheels -->
+        <g>
+          <g transform="translate(190 230)"><circle r="47" fill="#080c11" stroke="#687b8d" stroke-width="7"/><circle r="29" fill="#293744" stroke="#a5b5c2" stroke-width="5"/><circle r="9" fill="#dce5ed"/><path d="M0 -40V-28 M40 0H28 M0 40V28 M-40 0H-28" stroke="#899aaa" stroke-width="6"/></g>
+          <g transform="translate(570 230)"><circle r="47" fill="#080c11" stroke="#687b8d" stroke-width="7"/><circle r="29" fill="#293744" stroke="#a5b5c2" stroke-width="5"/><circle r="9" fill="#dce5ed"/><path d="M0 -40V-28 M40 0H28 M0 40V28 M-40 0H-28" stroke="#899aaa" stroke-width="6"/></g>
+        </g>
+        <path d="M105 265 H650" stroke="#425568" stroke-width="3" stroke-dasharray="8 9"/>
+        <text x="380" y="285" text-anchor="middle" fill="#8ea1b6" font-size="12" letter-spacing="3">OFF-ROAD VEHICLE · LIVE IMU</text>
+      </svg>
+      <div class="vehicle-note">Illustrative buggy graphic. Sensor axes depend on how the MPU6050 is mounted on your vehicle.</div>
+    </div>
+
+    <div class="panel orientation">
+      <h2>Angular velocity · Gyroscope</h2>
+      <div class="orient-grid">
+        <div class="orient"><span>GX</span><strong id="gx">--</strong><span>deg/s</span></div>
+        <div class="orient"><span>GY</span><strong id="gy">--</strong><span>deg/s</span></div>
+        <div class="orient"><span>GZ</span><strong id="gz">--</strong><span>deg/s</span></div>
+      </div>
+      <div style="height:16px"></div>
+      <h2>Telemetry details</h2>
+      <div class="meta">Device: <strong id="device">Waiting…</strong></div>
+      <div class="meta" style="margin-top:9px">Last update: <strong id="lastUpdate">Never</strong></div>
+      <div class="meta" style="margin-top:9px">ESP32 uptime: <strong id="uptime">--</strong></div>
+      <div class="meta" style="margin-top:9px">Topic: <strong id="topicLabel">baja/esp32/telemetry</strong></div>
+    </div>
+
+    <div class="panel chart">
+      <h2>Linear acceleration · m/s²</h2>
+      <canvas id="accChart"></canvas>
+    </div>
+    <div class="panel chart">
+      <h2>Orientation · degrees</h2>
+      <canvas id="angleChart"></canvas>
+    </div>
+
+    <div class="panel info">
+      <div class="meta">Sampling on ESP32: <strong>100 Hz</strong></div>
+      <div class="meta">MQTT publish rate: <strong>1 message/second</strong></div>
+      <div class="meta">Dashboard mode: <strong>Live MQTT over secure WebSocket</strong></div>
+    </div>
+  </section>
+</div>
+
+<script>
+// ======================================================
+// EMQX DASHBOARD SETTINGS
+// Use a separate dashboard MQTT user with SUBSCRIBE-only
+// permission for baja/esp32/telemetry.
+// Do not reuse the ESP32 publish credentials.
+// ======================================================
+const MQTT_HOST = "tca978aa.ala.eu-central-1.emqxsl.com";
+const MQTT_WS_PORT = 8084; // Confirm this listener is enabled in EMQX.
+const MQTT_PATH = "/mqtt";
+const MQTT_USERNAME = "suyash1";
+const MQTT_PASSWORD = "suy@sh#04";
+const MQTT_TOPIC = "baja/esp32/telemetry";
+
+document.getElementById("topicLabel").textContent = MQTT_TOPIC;
+
+const statusEl = document.getElementById("status");
+const statusText = document.getElementById("statusText");
+
+function setStatus(online, message) {
+  statusEl.className = "status " + (online ? "online" : "offline");
+  statusText.textContent = message;
+}
+
+const commonOptions = {
+  responsive: true,
+  maintainAspectRatio: false,
+  animation: false,
+  interaction: { intersect: false, mode: "index" },
+  plugins: { legend: { labels: { color: "#b7c7d8", usePointStyle: true } } },
+  scales: {
+    x: { ticks: { color: "#8195aa", maxTicksLimit: 6 }, grid: { color: "#263548" } },
+    y: { ticks: { color: "#8195aa" }, grid: { color: "#263548" } }
+  }
+};
+
+function makeDataset(label, color) {
+  return { label, data: [], borderColor: color, backgroundColor: color,
+    borderWidth: 2, pointRadius: 0, tension: 0.22 };
+}
+
+const accChart = new Chart(document.getElementById("accChart"), {
+  type: "line",
+  data: { labels: [], datasets: [
+    makeDataset("AX", "#ff9f1c"), makeDataset("AY", "#42d392"), makeDataset("AZ", "#5ab2ff")
+  ]},
+  options: commonOptions
+});
+
+const angleChart = new Chart(document.getElementById("angleChart"), {
+  type: "line",
+  data: { labels: [], datasets: [
+    makeDataset("Roll", "#ff9f1c"), makeDataset("Pitch", "#42d392"), makeDataset("Yaw", "#5ab2ff")
+  ]},
+  options: commonOptions
+});
+
+function addChartPoint(chart, label, values) {
+  chart.data.labels.push(label);
+  values.forEach((v, i) => chart.data.datasets[i].data.push(v));
+  const maxPoints = 60;
+  if (chart.data.labels.length > maxPoints) {
+    chart.data.labels.shift();
+    chart.data.datasets.forEach(ds => ds.data.shift());
+  }
+  chart.update("none");
+}
+
+function setValue(id, value, digits) {
+  const n = Number(value);
+  document.getElementById(id).textContent = Number.isFinite(n) ? n.toFixed(digits) : "--";
+}
+
+function showTelemetry(d) {
+  if (typeof d !== "object" || d === null) return;
+  const required = ["ax","ay","az","roll","pitch","yaw","gx","gy","gz"];
+  if (!required.every(k => Number.isFinite(Number(d[k])))) {
+    console.warn("Telemetry JSON is missing numeric fields:", d);
+    return;
+  }
+
+  setValue("ax", d.ax, 3); setValue("ay", d.ay, 3); setValue("az", d.az, 3);
+  setValue("roll", d.roll, 2); setValue("pitch", d.pitch, 2); setValue("yaw", d.yaw, 2);
+  setValue("gx", d.gx, 2); setValue("gy", d.gy, 2); setValue("gz", d.gz, 2);
+
+  document.getElementById("device").textContent = d.device || "ESP32";
+  document.getElementById("lastUpdate").textContent = new Date().toLocaleTimeString();
+  document.getElementById("uptime").textContent =
+    Number.isFinite(Number(d.uptime_ms)) ? (Number(d.uptime_ms) / 1000).toFixed(0) + " s" : "--";
+
+  const label = new Date().toLocaleTimeString();
+  addChartPoint(accChart, label, [Number(d.ax), Number(d.ay), Number(d.az)]);
+  addChartPoint(angleChart, label, [Number(d.roll), Number(d.pitch), Number(d.yaw)]);
+}
+
+const wsUrl = `wss://${MQTT_HOST}:${MQTT_WS_PORT}${MQTT_PATH}`;
+setStatus(false, "Connecting to broker…");
+
+const client = mqtt.connect(wsUrl, {
+  username: MQTT_USERNAME,
+  password: MQTT_PASSWORD,
+  clientId: "baja_dashboard_" + Math.random().toString(16).slice(2, 10),
+  protocolVersion: 4,
+  clean: true,
+  keepalive: 30,
+  connectTimeout: 10000,
+  reconnectPeriod: 3000
+});
+
+client.on("connect", () => {
+  setStatus(true, "Broker connected · subscribing");
+  client.subscribe(MQTT_TOPIC, { qos: 0 }, err => {
+    if (err) setStatus(false, "Subscribe failed");
+    else setStatus(true, "Connected · live telemetry");
+  });
+});
+
+client.on("message", (topic, payload) => {
+  if (topic !== MQTT_TOPIC) return;
+  try {
+    showTelemetry(JSON.parse(payload.toString()));
+  } catch (e) {
+    console.error("Invalid telemetry JSON:", e);
+  }
+});
+
+client.on("reconnect", () => setStatus(false, "Reconnecting…"));
+client.on("close", () => setStatus(false, "Disconnected"));
+client.on("offline", () => setStatus(false, "Offline"));
+client.on("error", err => {
+  console.error("MQTT error:", err);
+  setStatus(false, "Connection error · check credentials/listener");
+});
+
+// Mark telemetry stale if no new packet arrives for 3 seconds.
+let lastPacketAt = Date.now();
+client.on("message", () => { lastPacketAt = Date.now(); });
+setInterval(() => {
+  if (Date.now() - lastPacketAt > 3000 && client.connected) {
+    setStatus(false, "Connected · waiting for ESP32 data");
+  }
+}, 1000);
+</script>
+</body>
+</html>
